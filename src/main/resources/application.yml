@@ -2,12 +2,35 @@ spring:
   application:
     name: spring-llm-gateway
   ai:
+    model:
+      chat: none
+    openai:
+      api-key: none
+
+gateway:
+  default-provider: ollama
+  providers:
     ollama:
+      type: ollama
       base-url: http://localhost:11434
-      chat:
-        options:
-            model: llama3
-            temperature: 0.7
+      models:
+        - llama3
+        - mistral
+    openai:
+      type: openai
+      base-url: https://api.openai.com
+      api-key: ${OPENAI_API_KEY:not-configured}
+      models:
+        - gpt-4o
+        - gpt-4o-mini
+        - gpt-3.5-turbo
+    gemini:
+      type: gemini
+      base-url: https://generativelanguage.googleapis.com/v1beta/openai/
+      api-key: ${GEMINI_API_KEY:not-configured}
+      models:
+        - gemini-2.0-flash
+        - gemini-1.5-pro
 
 server:
     port: 8080

@@ -11,8 +11,10 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.stereotype.Service;
 
 import com.llmgateway.model.dto.ChatChoice;
@@ -20,40 +22,59 @@ import com.llmgateway.model.dto.ChatMessage;
 import com.llmgateway.model.dto.GatewayRequest;
 import com.llmgateway.model.dto.GatewayResponse;
 import com.llmgateway.model.dto.TokenUsage;
+import com.llmgateway.provider.ProviderRouter;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.log4j.Log4j2;
 
 @Service
 @RequiredArgsConstructor
+@Log4j2
 public class ChatService {
     
-    private final ChatModel chatModel;
+    private final ProviderRouter providerRouter;
 
     public GatewayResponse complete(GatewayRequest request) {
         List<Message> messages = request.getMessages().stream()
             .map(this::toMessage)
             .toList();
-        
-        OllamaChatOptions.Builder optionsBuilder = OllamaChatOptions.builder()
-            .model(request.getModel());
 
-        if(request.getTemperature() != null) {
-            optionsBuilder.temperature(request.getTemperature());
-        }
+        ChatModel chatModel = providerRouter.route(request.getModel());
+        String providerType = providerRouter.getProviderType(request.getModel());
+        ChatOptions options = buildChatOptions(providerType, request);
 
-        if (request.getMaxTokens() != null) {
-            optionsBuilder.numPredict(request.getMaxTokens());
-        }
+        log.info("Routing model '{}' to provider type '{}'", request.getModel(), providerType);
 
-        if (request.getTopP() != null) {
-            optionsBuilder.topP(request.getTopP());
-        }
-
-        Prompt prompt = new Prompt(messages, optionsBuilder.build());
+        Prompt prompt = new Prompt(messages, options);
         ChatResponse response = chatModel.call(prompt);
 
         return mapToGatewayResponse(request.getModel(), response);
+    }
 
+    private ChatOptions buildChatOptions(String providerType, GatewayRequest request) {
+        return switch (providerType.toLowerCase()) {
+            case "ollama" -> buildOllamaOptions(request);
+            case "openai", "gemini" -> buildOpenAiOptions(request);
+            default -> throw new IllegalArgumentException("Unknown provider type: " + providerType);
+        };
+    }
+
+    private OllamaChatOptions buildOllamaOptions(GatewayRequest request) {
+        OllamaChatOptions.Builder builder = OllamaChatOptions.builder()
+                .model(request.getModel());
+        if (request.getTemperature() != null) builder.temperature(request.getTemperature());
+        if (request.getMaxTokens() != null) builder.numPredict(request.getMaxTokens());
+        if (request.getTopP() != null) builder.topP(request.getTopP());
+        return builder.build();
+    }
+
+    private OpenAiChatOptions buildOpenAiOptions(GatewayRequest request) {
+        OpenAiChatOptions.Builder builder = OpenAiChatOptions.builder()
+                .model(request.getModel());
+        if (request.getTemperature() != null) builder.temperature(request.getTemperature());
+        if (request.getMaxTokens() != null) builder.maxTokens(request.getMaxTokens());
+        if (request.getTopP() != null) builder.topP(request.getTopP());
+        return builder.build();
     }
 
     private Message toMessage(ChatMessage message) {

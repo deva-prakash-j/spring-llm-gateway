@@ -5,8 +5,10 @@ An OpenAI-compatible LLM gateway built with Spring Boot and Spring AI. Routes ch
 ## Features
 
 - **OpenAI-compatible API** — `POST /v1/chat/completions` with standard request/response format
+- **Multi-provider routing** — Ollama, OpenAI, and Google Gemini behind a single endpoint
+- **Model-based routing** — the `model` field in the request determines which provider handles it
+- **YAML-driven configuration** — add providers without code changes
 - **Spring AI integration** — uses `ChatModel` abstraction for provider-agnostic LLM calls
-- **Ollama support** — run models locally at zero cost
 - **Request validation** — Jakarta Bean Validation on all inputs
 - **Structured error handling** — consistent error responses with appropriate HTTP status codes
 - **Drop-in compatible** — any OpenAI SDK or Spring AI OpenAI client can connect with config only
@@ -18,6 +20,8 @@ An OpenAI-compatible LLM gateway built with Spring Boot and Spring AI. Routes ch
 | Java JDK | 21+ | Runtime |
 | Maven | 3.9+ | Build tool |
 | Ollama | latest | Local LLM runtime |
+| OpenAI API key | optional | For GPT models |
+| Gemini API key | optional | For Gemini models |
 
 ## Quick Start
 
@@ -33,7 +37,12 @@ ollama pull llama3
 
 ```bash
 cd spring-llm-gateway
+
+# Ollama only (no API keys needed)
 ./mvnw spring-boot:run
+
+# With all providers
+OPENAI_API_KEY=sk-your-key GEMINI_API_KEY=your-key ./mvnw spring-boot:run
 ```
 
 The gateway starts on `http://localhost:8080`.
@@ -41,14 +50,73 @@ The gateway starts on `http://localhost:8080`.
 ### 3. Test
 
 ```bash
+# Ollama
 curl -s http://localhost:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "llama3",
-    "messages": [
-      {"role": "user", "content": "Say hello in one word"}
-    ]
-  }' | jq .
+  -d '{"model":"llama3","messages":[{"role":"user","content":"Say hello"}]}' | jq
+
+# OpenAI
+curl -s http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Say hello"}]}' | jq
+
+# Gemini
+curl -s http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-2.0-flash","messages":[{"role":"user","content":"Say hello"}]}' | jq
+```
+
+## Supported Providers
+
+| Provider | Type | Models | Requires API Key |
+|----------|------|--------|------------------|
+| Ollama | `ollama` | llama3, mistral, etc. | No |
+| OpenAI | `openai` | gpt-4o, gpt-4o-mini, gpt-3.5-turbo | Yes |
+| Google Gemini | `gemini` | gemini-2.0-flash, gemini-1.5-pro | Yes |
+| Any OpenAI-compatible | `openai` | Varies | Yes |
+
+Gemini uses Google's OpenAI-compatible endpoint, so no Vertex AI SDK is needed.
+
+To add a new OpenAI-compatible provider (Together AI, Groq, Mistral AI, etc.), just add a YAML entry:
+
+```yaml
+gateway:
+  providers:
+    together:
+      type: openai
+      base-url: https://api.together.xyz/v1
+      api-key: ${TOGETHER_API_KEY:not-configured}
+      models:
+        - meta-llama/Llama-3-70b-chat-hf
+```
+
+## Configuration
+
+```yaml
+spring:
+  ai:
+    model:
+      chat: none          # Disable Spring AI chat auto-configuration
+    openai:
+      api-key: none       # Placeholder to satisfy OpenAI starter validation
+
+gateway:
+  default-provider: ollama
+  providers:
+    ollama:
+      type: ollama
+      base-url: http://localhost:11434
+      models: [llama3, mistral]
+    openai:
+      type: openai
+      base-url: https://api.openai.com
+      api-key: ${OPENAI_API_KEY:not-configured}
+      models: [gpt-4o, gpt-4o-mini, gpt-3.5-turbo]
+    gemini:
+      type: gemini
+      base-url: https://generativelanguage.googleapis.com/v1beta/openai/
+      api-key: ${GEMINI_API_KEY:not-configured}
+      models: [gemini-2.0-flash, gemini-1.5-pro]
 ```
 
 ## API
@@ -107,6 +175,17 @@ curl -s http://localhost:8080/v1/chat/completions \
 }
 ```
 
+**Error Response (404 — unknown model):**
+
+```json
+{
+  "error": {
+    "code": "MODEL_NOT_FOUND",
+    "message": "No provider configured for model: unknown-model"
+  }
+}
+```
+
 ## Using as an OpenAI-Compatible Backend
 
 Any application that speaks the OpenAI protocol can point at this gateway. For example, a Spring Boot app with Spring AI:
@@ -127,8 +206,13 @@ spring:
 ```
 com.llmgateway
 ├── SpringLlmGatewayApplication.java
+├── config/
+│   └── GatewayProperties.java
 ├── controller/
 │   └── ChatController.java
+├── provider/
+│   ├── ProviderRegistry.java
+│   └── ProviderRouter.java
 ├── model/
 │   └── dto/
 │       ├── GatewayRequest.java
@@ -153,8 +237,8 @@ com.llmgateway
 
 ## Roadmap
 
-- [ ] Multi-provider support (OpenAI, Anthropic, Gemini)
-- [ ] Provider registry and routing
+- [x] Multi-provider support (OpenAI, Gemini, Ollama)
+- [x] Provider registry and model-based routing
 - [ ] API key authentication
 - [ ] Rate limiting
 - [ ] Retry and failover
