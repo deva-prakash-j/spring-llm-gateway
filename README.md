@@ -7,6 +7,10 @@ An OpenAI-compatible LLM gateway built with Spring Boot and Spring AI. Routes ch
 - **OpenAI-compatible API** — `POST /v1/chat/completions` with standard request/response format
 - **Multi-provider routing** — Ollama, OpenAI, and Google Gemini behind a single endpoint
 - **Model-based routing** — the `model` field in the request determines which provider handles it
+- **API key authentication** — `Authorization: Bearer lgw_...` headers, bcrypt-hashed keys, 401 on invalid/missing credentials
+- **Rate limiting** — Redis sliding-window per API key: 60 req/min for all providers, 100k tokens/min for cloud providers
+- **Retry with exponential backoff** — configurable attempts and base delay on provider errors
+- **Cloud provider failover** — automatic OpenAI ↔ Gemini failover after retry exhaustion, `X-Fallback-Provider` header on response
 - **YAML-driven configuration** — add providers without code changes
 - **Spring AI integration** — uses `ChatModel` abstraction for provider-agnostic LLM calls
 - **Request validation** — Jakarta Bean Validation on all inputs
@@ -18,8 +22,7 @@ An OpenAI-compatible LLM gateway built with Spring Boot and Spring AI. Routes ch
 | Tool | Version | Purpose |
 |------|---------|---------|
 | Java JDK | 21+ | Runtime |
-| Maven | 3.9+ | Build tool |
-| Ollama | latest | Local LLM runtime |
+| Maven | 3.9+ | Build tool || Docker | latest | Runs Redis for rate limiting || Ollama | latest | Local LLM runtime |
 | OpenAI API key | optional | For GPT models |
 | Gemini API key | optional | For Gemini models |
 
@@ -33,7 +36,13 @@ ollama serve
 ollama pull llama3
 ```
 
-### 2. Build and run
+### 2. Start Redis
+
+```bash
+docker compose up -d
+```
+
+### 3. Build and run
 
 ```bash
 cd spring-llm-gateway
@@ -47,21 +56,36 @@ OPENAI_API_KEY=sk-your-key GEMINI_API_KEY=your-key ./mvnw spring-boot:run
 
 The gateway starts on `http://localhost:8080`.
 
-### 3. Test
+### 4. Create an API key
 
 ```bash
+curl -s -X POST http://localhost:8080/admin/api-keys \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-key"}' | jq
+```
+
+Save the returned `key` value — it is only shown once.
+
+### 5. Test
+
+```bash
+KEY=lgw_your_key_here
+
 # Ollama
 curl -s http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"llama3","messages":[{"role":"user","content":"Say hello"}]}' | jq
 
 # OpenAI
 curl -s http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Say hello"}]}' | jq
 
 # Gemini
 curl -s http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"gemini-2.0-flash","messages":[{"role":"user","content":"Say hello"}]}' | jq
 ```
@@ -121,6 +145,27 @@ gateway:
 
 ## API
 
+### Admin: API Key Management
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/admin/api-keys` | Create a new API key (returns raw key once) |
+| `GET` | `/admin/api-keys` | List all active keys (raw key never returned) |
+| `DELETE` | `/admin/api-keys/{id}` | Revoke a key |
+
+```bash
+# Create
+curl -s -X POST http://localhost:8080/admin/api-keys \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-app"}' | jq
+
+# List
+curl -s http://localhost:8080/admin/api-keys | jq
+
+# Revoke
+curl -s -X DELETE http://localhost:8080/admin/api-keys/1
+```
+
 ### POST /v1/chat/completions
 
 **Request:**
@@ -164,27 +209,38 @@ gateway:
 }
 ```
 
-**Error Response (400/500):**
+**Response headers (all authenticated requests):**
 
-```json
-{
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "model: Model cannot be blank"
-  }
-}
+```
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 58
+X-RateLimit-Reset: 1778846084
 ```
 
-**Error Response (404 — unknown model):**
+Cloud providers (OpenAI, Gemini) additionally return:
 
-```json
-{
-  "error": {
-    "code": "MODEL_NOT_FOUND",
-    "message": "No provider configured for model: unknown-model"
-  }
-}
 ```
+X-TokenLimit-Limit: 100000
+X-TokenLimit-Remaining: 99832
+X-TokenLimit-Reset: 1778846084
+```
+
+When failover to an alternate cloud provider occurred:
+
+```
+X-Fallback-Provider: gemini
+```
+
+**Error responses:**
+
+| Code | HTTP | Cause |
+|------|------|-------|
+| `UNAUTHORIZED` | 401 | Missing, invalid, or revoked API key |
+| `RATE_LIMITED` | 429 | Request count exceeded |
+| `TOKEN_RATE_LIMITED` | 429 | Token budget exhausted (cloud only) |
+| `PROVIDER_ERROR` | 502 | All retries and failover exhausted |
+| `MODEL_NOT_FOUND` | 404 | Model not configured |
+| `VALIDATION_ERROR` | 400 | Missing or invalid request fields |
 
 ## Using as an OpenAI-Compatible Backend
 
@@ -207,21 +263,36 @@ spring:
 com.llmgateway
 ├── SpringLlmGatewayApplication.java
 ├── config/
-│   └── GatewayProperties.java
+│   ├── GatewayProperties.java
+│   ├── RedisConfig.java
+│   └── SecurityConfig.java
 ├── controller/
-│   └── ChatController.java
+│   ├── ChatController.java
+│   └── AdminController.java
+├── security/
+│   └── ApiKeyAuthFilter.java
 ├── provider/
 │   ├── ProviderRegistry.java
 │   └── ProviderRouter.java
+├── ratelimit/
+│   ├── RateLimiterService.java
+│   └── RateLimitResult.java
 ├── model/
+│   ├── entity/
+│   │   └── ApiKey.java
 │   └── dto/
 │       ├── GatewayRequest.java
 │       ├── GatewayResponse.java
 │       ├── ChatMessage.java
 │       ├── ChatChoice.java
-│       └── TokenUsage.java
+│       ├── TokenUsage.java
+│       ├── ApiKeyRequest.java
+│       └── ApiKeyResponse.java
+├── repository/
+│   └── ApiKeyRepository.java
 ├── service/
-│   └── ChatService.java
+│   ├── ChatService.java
+│   └── CompletionResult.java
 └── exception/
     ├── GatewayException.java
     └── GlobalExceptionHandler.java
@@ -232,6 +303,10 @@ com.llmgateway
 - Java 21
 - Spring Boot 3.5.x
 - Spring AI 1.1.x
+- Spring Security (API key auth, BCrypt)
+- Spring Data JPA + H2 (API key storage)
+- Spring Data Redis (rate limiting)
+- Redis 7 via Docker Compose
 - Ollama (local LLM provider)
 - Lombok
 
@@ -239,9 +314,10 @@ com.llmgateway
 
 - [x] Multi-provider support (OpenAI, Gemini, Ollama)
 - [x] Provider registry and model-based routing
-- [ ] API key authentication
-- [ ] Rate limiting
-- [ ] Retry and failover
+- [x] API key authentication (bcrypt-hashed, Bearer token)
+- [x] Rate limiting (Redis sliding window — requests + tokens)
+- [x] Retry with exponential backoff
+- [x] Cloud provider failover (OpenAI ↔ Gemini)
 - [ ] PII guardrails
 - [ ] Observability and metrics
 - [ ] Response caching

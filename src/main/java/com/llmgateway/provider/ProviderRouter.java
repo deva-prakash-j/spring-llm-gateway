@@ -46,6 +46,11 @@ public class ProviderRouter {
         return registry.getProvider(providerName);
     }
 
+    /** Route directly to a named provider (used for failover). */
+    public ChatModel routeByProviderName(String providerName) {
+        return registry.getProvider(providerName);
+    }
+
     public String getProviderName(String modelName) {
         return modelToProvider.get(modelName);
     }
@@ -53,5 +58,43 @@ public class ProviderRouter {
     public String getProviderType(String modelName) {
         String providerName = modelToProvider.get(modelName);
         return providerName != null ? registry.getProviderType(providerName) : null;
+    }
+
+    /**
+     * Returns {@code true} for cloud-hosted providers (OpenAI, Gemini) where token
+     * budgeting makes sense; {@code false} for local providers like Ollama.
+     */
+    public boolean isCloudProvider(String modelName) {
+        String type = getProviderType(modelName);
+        return "openai".equalsIgnoreCase(type) || "gemini".equalsIgnoreCase(type);
+    }
+
+    /**
+     * Finds an alternate provider suitable for failover.
+     *
+     * <ul>
+     *   <li>openai ↔ gemini (both use the OpenAI-compatible API)</li>
+     *   <li>ollama — no failover (local model)</li>
+     * </ul>
+     *
+     * @param modelName the originally requested model
+     * @return the failover provider name, or {@code null} if none is available
+     */
+    public String findFailoverProvider(String modelName) {
+        String originalProvider = modelToProvider.get(modelName);
+        if (originalProvider == null) return null;
+
+        String originalType = registry.getProviderType(originalProvider);
+        if (originalType == null || "ollama".equalsIgnoreCase(originalType)) return null;
+
+        // openai → try gemini; gemini → try openai
+        String targetType = "openai".equalsIgnoreCase(originalType) ? "gemini" : "openai";
+
+        return properties.getProviders().entrySet().stream()
+                .filter(e -> targetType.equalsIgnoreCase(e.getValue().getType()))
+                .filter(e -> !e.getKey().equals(originalProvider))
+                .map(Map.Entry::getKey)
+                .findFirst()
+                .orElse(null);
     }
 }

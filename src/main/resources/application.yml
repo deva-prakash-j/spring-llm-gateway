@@ -6,9 +6,37 @@ spring:
       chat: none
     openai:
       api-key: none
+  datasource:
+    url: jdbc:h2:mem:gateway;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+  h2:
+    console:
+      enabled: true
+  data:
+    redis:
+      host: localhost
+      port: 6379
 
 gateway:
   default-provider: ollama
+  auth:
+    enabled: true
+    header: Authorization
+  rate-limit:
+    enabled: true
+    requests-per-minute: 60
+    tokens-per-minute: 100000
+    storage: redis
+  retry:
+    max-attempts: 3
+    backoff-ms: 500
+    failover-enabled: true
   providers:
     ollama:
       type: ollama

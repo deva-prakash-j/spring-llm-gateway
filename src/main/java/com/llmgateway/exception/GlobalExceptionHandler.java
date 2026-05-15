@@ -27,6 +27,8 @@ public class GlobalExceptionHandler {
         HttpStatus status = switch (ex.getCode()) {
             case "MODEL_NOT_FOUND" -> HttpStatus.NOT_FOUND;
             case "PROVIDER_ERROR" -> HttpStatus.BAD_GATEWAY;
+            case "UNAUTHORIZED" -> HttpStatus.UNAUTHORIZED;
+            case "RATE_LIMITED", "TOKEN_RATE_LIMITED" -> HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
 
