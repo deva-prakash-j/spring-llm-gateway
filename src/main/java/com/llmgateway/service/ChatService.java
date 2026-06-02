@@ -19,6 +19,10 @@ import org.springframework.stereotype.Service;
 
 import com.llmgateway.config.GatewayProperties;
 import com.llmgateway.exception.GatewayException;
+import com.llmgateway.guardrail.GuardrailAction;
+import com.llmgateway.guardrail.GuardrailResult;
+import com.llmgateway.guardrail.GuardrailService;
+import com.llmgateway.guardrail.PiiPattern;
 import com.llmgateway.model.dto.ChatChoice;
 import com.llmgateway.model.dto.ChatMessage;
 import com.llmgateway.model.dto.GatewayRequest;
@@ -39,6 +43,7 @@ public class ChatService {
     private final ProviderRouter providerRouter;
     private final GatewayProperties gatewayProperties;
     private final RateLimiterService rateLimiterService;
+    private final GuardrailService guardrailService;
 
     public CompletionResult complete(GatewayRequest request, Long apiKeyId) {
         List<Message> messages = request.getMessages().stream()
@@ -79,6 +84,30 @@ public class ChatService {
             }
         }
 
+        // ── Input guardrail (pre-request) ─────────────────────────────────────
+        boolean guardrailApplied = guardrailService.isEnabled()
+                && providerRouter.isSecuredProvider(request.getModel());
+        boolean inputRedacted = false;
+
+        if (guardrailApplied) {
+            GuardrailResult scanResult = guardrailService.scanInput(request.getMessages());
+            if (scanResult.isDetected()) {
+                GuardrailAction action = guardrailService.getAction();
+                if (action == GuardrailAction.REJECT) {
+                    String types = scanResult.getMatchedTypes().stream()
+                            .map(PiiPattern::getDisplayName)
+                            .reduce((a, b) -> a + ", " + b)
+                            .orElse("UNKNOWN");
+                    throw new GatewayException("PII_DETECTED", 400,
+                            "Request blocked: PII detected in input [" + types + "]");
+                }
+                // REDACT: replace message content with redacted versions
+                inputRedacted = true;
+                messages = redactMessages(request.getMessages());
+                log.info("PII redacted from input: types={}", scanResult.getMatchedTypes());
+            }
+        }
+
         // ── Call LLM with retry + failover ────────────────────────────────────
         Prompt prompt = new Prompt(messages, options);
         GatewayProperties.RetryProperties retryCfg = gatewayProperties.getRetry();
@@ -102,7 +131,9 @@ public class ChatService {
                 ChatResponse response = chatModel.call(prompt);
                 GatewayResponse gatewayResponse = mapToGatewayResponse(request.getModel(), response);
                 recordTokens(rateLimitActive, isCloud, keyId, gatewayResponse);
-                return new CompletionResult(gatewayResponse, reqLimit, tknLimit, null);
+                boolean outputRedacted = applyOutputGuardrail(guardrailApplied, gatewayResponse);
+                return new CompletionResult(gatewayResponse, reqLimit, tknLimit, null,
+                        guardrailApplied, inputRedacted, outputRedacted);
             } catch (GatewayException | IllegalArgumentException e) {
                 throw e; // don't retry our own exceptions
             } catch (Exception e) {
@@ -122,7 +153,9 @@ public class ChatService {
                     ChatResponse response = failoverModel.call(prompt);
                     GatewayResponse gatewayResponse = mapToGatewayResponse(request.getModel(), response);
                     recordTokens(rateLimitActive, isCloud, keyId, gatewayResponse);
-                    return new CompletionResult(gatewayResponse, reqLimit, tknLimit, failoverProviderName);
+                    boolean outputRedacted = applyOutputGuardrail(guardrailApplied, gatewayResponse);
+                    return new CompletionResult(gatewayResponse, reqLimit, tknLimit, failoverProviderName,
+                            guardrailApplied, inputRedacted, outputRedacted);
                 } catch (Exception e) {
                     log.error("Failover to '{}' also failed: {}", failoverProviderName, e.getMessage());
                     throw new GatewayException("PROVIDER_ERROR", 502,
@@ -142,7 +175,40 @@ public class ChatService {
         }
     }
 
+    private boolean applyOutputGuardrail(boolean guardrailApplied, GatewayResponse gatewayResponse) {
+        if (!guardrailApplied) return false;
+
+        boolean redacted = false;
+        for (var choice : gatewayResponse.getChoices()) {
+            if (choice.getMessage() != null && choice.getMessage().getContent() != null) {
+                GuardrailResult result = guardrailService.scanOutput(choice.getMessage().getContent());
+                if (result.isDetected()) {
+                    choice.getMessage().setContent(result.getRedactedText());
+                    redacted = true;
+                    log.info("PII redacted from output: types={}", result.getMatchedTypes());
+                }
+            }
+        }
+        return redacted;
+    }
+
     // ── private helpers ───────────────────────────────────────────────────────
+
+    private List<Message> redactMessages(List<ChatMessage> originalMessages) {
+        return originalMessages.stream()
+                .map(msg -> {
+                    if ("user".equalsIgnoreCase(msg.getRole())) {
+                        GuardrailResult result = guardrailService.scanOutput(msg.getContent());
+                        ChatMessage redacted = ChatMessage.builder()
+                                .role(msg.getRole())
+                                .content(result.getRedactedText())
+                                .build();
+                        return toMessage(redacted);
+                    }
+                    return toMessage(msg);
+                })
+                .toList();
+    }
 
     private long waitSeconds(long resetEpochMillis) {
         return Math.max(0L, (resetEpochMillis - System.currentTimeMillis()) / 1000L);

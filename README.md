@@ -11,7 +11,8 @@ An OpenAI-compatible LLM gateway built with Spring Boot and Spring AI. Routes ch
 - **Rate limiting** — Redis sliding-window per API key: 60 req/min for all providers, 100k tokens/min for cloud providers
 - **Retry with exponential backoff** — configurable attempts and base delay on provider errors
 - **Cloud provider failover** — automatic OpenAI ↔ Gemini failover after retry exhaustion, `X-Fallback-Provider` header on response
-- **YAML-driven configuration** — add providers without code changes
+- **PII guardrails** — regex-based input/output scanning for emails, phone numbers, SSNs, and credit card numbers. REJECT (block with 400) or REDACT (mask and proceed). Per-provider `secured` toggle skips local models.
+- **YAML-driven configuration** — add providers, toggle guardrails, switch strategies without code changes
 - **Spring AI integration** — uses `ChatModel` abstraction for provider-agnostic LLM calls
 - **Request validation** — Jakarta Bean Validation on all inputs
 - **Structured error handling** — consistent error responses with appropriate HTTP status codes
@@ -231,6 +232,13 @@ When failover to an alternate cloud provider occurred:
 X-Fallback-Provider: gemini
 ```
 
+Guardrail headers (secured providers only):
+
+```
+X-Guardrail-Applied: true          # Request was scanned
+X-Guardrail-Redacted: true          # PII was found and masked (input or output)
+```
+
 **Error responses:**
 
 | Code | HTTP | Cause |
@@ -238,6 +246,7 @@ X-Fallback-Provider: gemini
 | `UNAUTHORIZED` | 401 | Missing, invalid, or revoked API key |
 | `RATE_LIMITED` | 429 | Request count exceeded |
 | `TOKEN_RATE_LIMITED` | 429 | Token budget exhausted (cloud only) |
+| `PII_DETECTED` | 400 | PII found in input and action is REJECT |
 | `PROVIDER_ERROR` | 502 | All retries and failover exhausted |
 | `MODEL_NOT_FOUND` | 404 | Model not configured |
 | `VALIDATION_ERROR` | 400 | Missing or invalid request fields |
@@ -274,6 +283,11 @@ com.llmgateway
 ├── provider/
 │   ├── ProviderRegistry.java
 │   └── ProviderRouter.java
+├── guardrail/
+│   ├── GuardrailAction.java
+│   ├── GuardrailResult.java
+│   ├── GuardrailService.java
+│   └── PiiPattern.java
 ├── ratelimit/
 │   ├── RateLimiterService.java
 │   └── RateLimitResult.java
@@ -306,7 +320,7 @@ com.llmgateway
 - Spring Security (API key auth, BCrypt)
 - Spring Data JPA + H2 (API key storage)
 - Spring Data Redis (rate limiting)
-- Redis 7 via Docker Compose
+- Redis 8 via Docker Compose
 - Ollama (local LLM provider)
 - Lombok
 
@@ -318,7 +332,7 @@ com.llmgateway
 - [x] Rate limiting (Redis sliding window — requests + tokens)
 - [x] Retry with exponential backoff
 - [x] Cloud provider failover (OpenAI ↔ Gemini)
-- [ ] PII guardrails
+- [x] PII guardrails (input/output scan, REJECT or REDACT, per-provider toggle)
 - [ ] Observability and metrics
 - [ ] Response caching
 - [ ] Streaming support

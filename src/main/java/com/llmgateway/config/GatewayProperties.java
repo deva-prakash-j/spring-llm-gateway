@@ -16,6 +16,7 @@ public class GatewayProperties {
     private AuthProperties auth = new AuthProperties();
     private RateLimitProperties rateLimit = new RateLimitProperties();
     private RetryProperties retry = new RetryProperties();
+    private GuardrailProperties guardrail = new GuardrailProperties();
 
     @Data
     public static class ProviderProperties {
@@ -23,6 +24,7 @@ public class GatewayProperties {
         private String baseUrl;
         private String apiKey;
         private List<String> models;
+        private boolean secured = false;
     }
 
     @Data
@@ -44,5 +46,20 @@ public class GatewayProperties {
         private int maxAttempts = 3;
         private long backoffMs = 500;
         private boolean failoverEnabled = true;
+    }
+
+    @Data
+    public static class GuardrailProperties {
+        private boolean enabled = true;
+        private String action = "REDACT";   // REJECT or REDACT
+        private PatternProperties patterns = new PatternProperties();
+    }
+
+    @Data
+    public static class PatternProperties {
+        private boolean email = true;
+        private boolean phone = true;
+        private boolean ssn = true;
+        private boolean creditCard = true;
     }
 }

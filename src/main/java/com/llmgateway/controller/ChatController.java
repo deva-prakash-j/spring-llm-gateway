@@ -37,6 +37,10 @@ public class ChatController {
         if (result.fallbackProvider() != null) {
             builder.header("X-Fallback-Provider", result.fallbackProvider());
         }
+        builder.header("X-Guardrail-Applied", String.valueOf(result.guardrailApplied()));
+        if (result.inputRedacted() || result.outputRedacted()) {
+            builder.header("X-Guardrail-Redacted", "true");
+        }
         return builder.body(result.response());
     }
 
