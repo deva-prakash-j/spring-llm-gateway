@@ -70,6 +70,17 @@ public class ProviderRouter {
     }
 
     /**
+     * Returns {@code true} if the provider for the given model has {@code secured: true},
+     * meaning PII guardrails should be applied.
+     */
+    public boolean isSecuredProvider(String modelName) {
+        String providerName = modelToProvider.get(modelName);
+        if (providerName == null) return false;
+        GatewayProperties.ProviderProperties config = properties.getProviders().get(providerName);
+        return config != null && config.isSecured();
+    }
+
+    /**
      * Finds an alternate provider suitable for failover.
      *
      * <ul>

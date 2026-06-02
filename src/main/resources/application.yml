@@ -37,15 +37,25 @@ gateway:
     max-attempts: 3
     backoff-ms: 500
     failover-enabled: true
+  guardrail:
+    enabled: true
+    action: REDACT
+    patterns:
+      email: true
+      phone: true
+      ssn: true
+      credit-card: true
   providers:
     ollama:
       type: ollama
+      secured: false
       base-url: http://localhost:11434
       models:
         - llama3
         - mistral
     openai:
       type: openai
+      secured: true
       base-url: https://api.openai.com
       api-key: ${OPENAI_API_KEY:not-configured}
       models:
@@ -54,6 +64,7 @@ gateway:
         - gpt-3.5-turbo
     gemini:
       type: gemini
+      secured: true
       base-url: https://generativelanguage.googleapis.com/v1beta/openai/
       api-key: ${GEMINI_API_KEY:not-configured}
       models:
